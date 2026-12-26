@@ -1,161 +1,31 @@
-name: zip → apk
-
+name: build-apk
 on:
   workflow_dispatch:
   push:
-
+    paths:
+      - 'app/**'
+      - 'build.gradle.kts'
+      - 'settings.gradle.kts'
+      - '.github/workflows/build.yml'
 jobs:
-  build:
+  apk:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
-    env:
-      ANDROID_HOME: ${{ github.workspace }}/sdk
-      ANDROID_SDK_ROOT: ${{ github.workspace }}/sdk
-      FRIDA_VER: "17.27.0"
-      BT_VER: "35.0.0"
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
-
-      - name: cache sdk + frida
-        uses: actions/cache@v4
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: SDK 34
+        run: |
+          yes | sdkmanager "platforms;android-34" "build-tools;34.0.0" >/dev/null
+      - name: Assemble release
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease --no-daemon
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
         with:
-          path: |
-            sdk
-            .cache/frida
-          key: sdk-34-bt${{ env.BT_VER }}-frida${{ env.FRIDA_VER }}
-
-      - name: tools
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq unzip zip curl xz-utils python3
-
-      - name: sdk
-        run: |
-          if [ ! -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
-            mkdir -p "$ANDROID_HOME/cmdline-tools"
-            curl -fsSL https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o /tmp/cmd.zip
-            unzip -q /tmp/cmd.zip -d /tmp/cmd
-            rm -rf "$ANDROID_HOME/cmdline-tools/latest"
-            mkdir -p "$ANDROID_HOME/cmdline-tools/latest"
-            mv /tmp/cmd/cmdline-tools/* "$ANDROID_HOME/cmdline-tools/latest/"
-          fi
-          echo "y" | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" \
-            "platforms;android-34" "build-tools;${BT_VER}" >/tmp/sdk.log 2>&1 || cat /tmp/sdk.log
-          test -x "$ANDROID_HOME/build-tools/$BT_VER/aapt2"
-
-      - name: frida bins
-        run: |
-          mkdir -p .cache/frida
-          IN=.cache/frida/frida-inject
-          GD=.cache/frida/frida-gadget.so
-          if [ ! -f "$IN" ]; then
-            curl -fsSL "https://github.com/frida/frida/releases/download/${FRIDA_VER}/frida-inject-${FRIDA_VER}-android-arm64.xz" -o /tmp/fi.xz
-            xz -d -c /tmp/fi.xz > "$IN"
-            chmod +x "$IN"
-          fi
-          if [ ! -f "$GD" ]; then
-            curl -fsSL "https://github.com/frida/frida/releases/download/${FRIDA_VER}/frida-gadget-${FRIDA_VER}-android-arm64.so.xz" -o /tmp/fg.xz
-            xz -d -c /tmp/fg.xz > "$GD"
-          fi
-
-      - name: find zip · build · sign v1/v2/v3
-        run: |
-          set -euo pipefail
-          BT="$ANDROID_HOME/build-tools/$BT_VER"
-          JAR="$ANDROID_HOME/platforms/android-34/android.jar"
-
-          # any zip that has AndroidManifest.xml + java sources
-          ZIP=""
-          while IFS= read -r -d '' z; do
-            if unzip -l "$z" 2>/dev/null | grep -q 'AndroidManifest.xml'; then
-              ZIP="$z"; break
-            fi
-          done < <(find . -type f -name '*.zip' \
-            ! -path './sdk/*' ! -path './.cache/*' ! -path './.git/*' -print0)
-
-          test -n "$ZIP" || { echo "no .zip found"; find . -name '*.zip'; exit 1; }
-          echo "ZIP=$ZIP"
-
-          rm -rf work && mkdir work
-          unzip -q -o "$ZIP" -d work
-          SRC="$(find work -type f -name AndroidManifest.xml | head -1 | xargs dirname)"
-          test -d "$SRC/src" || SRC="$(find work -type d -name src | head -1 | xargs dirname)"
-          echo "SRC=$SRC"
-          test -f "$SRC/AndroidManifest.xml"
-          test -d "$SRC/src"
-
-          OUT="$SRC/build"
-          rm -rf "$OUT"
-          mkdir -p "$OUT"/{assets/seed/plugins,assets/seed/patterns,res,classes,apk/lib/arm64-v8a,gen/dev/vrfrida}
-
-          # menu + bridge: prebuilt/ in repo wins, else inside zip assets
-          if [ -f prebuilt/menu.js ]; then cp prebuilt/menu.js "$OUT/assets/menu.js"
-          elif [ -f "$SRC/assets/menu.js" ]; then cp "$SRC/assets/menu.js" "$OUT/assets/menu.js"
-          else echo "missing menu.js (put prebuilt/menu.js in repo)"; exit 1; fi
-
-          if [ -f prebuilt/frida-il2cpp-bridge.js ]; then cp prebuilt/frida-il2cpp-bridge.js "$OUT/assets/frida-il2cpp-bridge.js"
-          elif [ -f "$SRC/assets/frida-il2cpp-bridge.js" ]; then cp "$SRC/assets/frida-il2cpp-bridge.js" "$OUT/assets/frida-il2cpp-bridge.js"
-          else echo "missing bridge"; exit 1; fi
-
-          for f in appsafety_spoof.js sysmic.js vrshell_cursor.js; do
-            [ -f "$SRC/assets/$f" ] && cp "$SRC/assets/$f" "$OUT/assets/" || echo '"use strict";' > "$OUT/assets/$f"
-          done
-          [ -f prebuilt/scan_rules.json ] && cp prebuilt/scan_rules.json "$OUT/assets/" || echo '{}' > "$OUT/assets/scan_rules.json"
-          mkdir -p "$OUT/assets/menu"
-          [ -d "$SRC/assets/seed/plugins" ] && cp -n "$SRC/assets/seed/plugins/"* "$OUT/assets/seed/plugins/" 2>/dev/null || true
-          [ -f "$SRC/patch_bridge_faults.py" ] && python3 "$SRC/patch_bridge_faults.py" "$OUT/assets/frida-il2cpp-bridge.js" || true
-
-          VER=$(cat "$SRC/version.txt" 2>/dev/null || echo 1)
-          VC=$((VER * 100 + 99))
-          cat > "$OUT/gen/dev/vrfrida/BuildInfo.java" <<JAVA
-          package dev.vrfrida;
-          final class BuildInfo {
-            static final String UPDATE_REPO = "";
-            static final int VERSION = $VER;
-            static final boolean BETA = false;
-            static final String STORE_REPO = "";
-            static final String STORE_UPLOAD = "";
-          }
-          JAVA
-
-          "$BT/aapt2" compile --dir "$SRC/res" -o "$OUT/res.zip"
-          "$BT/aapt2" link -I "$JAR" --manifest "$SRC/AndroidManifest.xml" -A "$OUT/assets" \
-            -o "$OUT/base.apk" "$OUT/res.zip" --java "$OUT/gen" \
-            --min-sdk-version 29 --target-sdk-version 34 \
-            --version-code "$VC" --version-name "$VER" --replace-version -0 wav -0 mp3
-
-          mkdir -p "$OUT/apksig"
-          (cd "$OUT/apksig" && unzip -qo "$BT/lib/apksigner.jar" 'com/android/apksig/*' && zip -qr ../apksig.jar com)
-          javac -source 11 -target 11 -Xlint:-options -encoding UTF-8 \
-            -classpath "$JAR:$OUT/apksig.jar" -d "$OUT/classes" \
-            $(find "$SRC/src" "$OUT/gen" -name '*.java')
-          "$BT/d8" --release --lib "$JAR" --min-api 29 --output "$OUT" \
-            $(find "$OUT/classes" -name '*.class') "$OUT/apksig.jar"
-
-          cp "$OUT/base.apk" "$OUT/unsigned.apk"
-          cp .cache/frida/frida-inject "$OUT/apk/lib/arm64-v8a/libfrida-inject.so"
-          cp .cache/frida/frida-gadget.so "$OUT/apk/lib/arm64-v8a/libfrida-gadget.so"
-          (cd "$OUT" && zip -q unsigned.apk classes.dex)
-          (cd "$OUT/apk" && zip -q -r ../unsigned.apk lib)
-          "$BT/zipalign" -f -p 4 "$OUT/unsigned.apk" "$OUT/aligned.apk"
-
-          KS="$SRC/vrfrida.keystore"
-          [ -f "$KS" ] || keytool -genkeypair -keystore "$KS" -storepass vrfrida -keypass vrfrida \
-            -alias vrfrida -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=vrfrida" >/dev/null 2>&1
-
-          "$BT/apksigner" sign \
-            --ks "$KS" --ks-pass pass:vrfrida --ks-key-alias vrfrida --key-pass pass:vrfrida \
-            --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
-            --v4-signing-enabled false \
-            --out "$GITHUB_WORKSPACE/vrfrida.apk" "$OUT/aligned.apk"
-
-          "$BT/apksigner" verify --verbose "$GITHUB_WORKSPACE/vrfrida.apk"
-          ls -la "$GITHUB_WORKSPACE/vrfrida.apk"
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: vrfrida.apk
-          path: vrfrida.apk
+          name: HorizonX-ge3ce
+          path: app/build/outputs/apk/release/*.apk
