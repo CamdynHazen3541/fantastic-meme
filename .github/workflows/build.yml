@@ -1,3 +1,4 @@
+
 name: build-apk
 on:
   workflow_dispatch:
@@ -7,6 +8,7 @@ on:
       - 'build.gradle.kts'
       - 'settings.gradle.kts'
       - '.github/workflows/build.yml'
+      - '*.zip'
 jobs:
   apk:
     runs-on: ubuntu-latest
@@ -24,10 +26,22 @@ jobs:
           packages: platform-tools platforms;android-34 build-tools;34.0.0
       - name: Assemble release
         run: |
-          chmod +x gradlew
-          ./gradlew :app:assembleRelease --no-daemon
+          GRADLEW_PATH=$(find . -name "gradlew" | head -n 1)
+          if [ -n "$GRADLEW_PATH" ]; then
+            PROJECT_DIR=$(dirname "$GRADLEW_PATH")
+            echo "Found gradlew in $PROJECT_DIR"
+            cd "$PROJECT_DIR"
+            chmod +x gradlew
+            ./gradlew :app:assembleRelease --no-daemon
+          else
+            BUILD_FILE=$(find . -name "settings.gradle*" | head -n 1)
+            PROJECT_DIR=$(dirname "$BUILD_FILE")
+            echo "gradlew not found; running system gradle in $PROJECT_DIR"
+            cd "$PROJECT_DIR"
+            gradle :app:assembleRelease --no-daemon
+          fi
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: HorizonX-ge3ce
-          path: app/build/outputs/apk/release/*.apk
+          path: '**/app/build/outputs/apk/release/*.apk'
