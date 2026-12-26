@@ -1,47 +1,124 @@
 
 name: build-apk
+
 on:
   workflow_dispatch:
   push:
     paths:
       - 'app/**'
+      - 'build.gradle'
       - 'build.gradle.kts'
+      - 'settings.gradle'
       - 'settings.gradle.kts'
+      - 'gradle/**'
+      - 'gradlew'
       - '.github/workflows/build.yml'
       - '*.zip'
+
+permissions:
+  contents: read
+
 jobs:
   apk:
     runs-on: ubuntu-latest
+
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v4
+
       - name: Extract source code
-        run: unzip -o "HorizonX-ge3ce-src (1).zip"
-      - uses: actions/setup-java@v4
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ZIP_FILE="HorizonX-ge3ce-src (1).zip"
+
+          if [ ! -f "$ZIP_FILE" ]; then
+            echo "::error::ZIP not found: $ZIP_FILE"
+            exit 1
+          fi
+
+          mkdir -p extracted
+          unzip -oq "$ZIP_FILE" -d extracted
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
+
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
-        with:
-          packages: platform-tools platforms;android-34 build-tools;34.0.0
-      - name: Assemble release
+
+      - name: Install Android SDK packages
         run: |
-          GRADLEW_PATH=$(find . -name "gradlew" | head -n 1)
-          if [ -n "$GRADLEW_PATH" ]; then
-            PROJECT_DIR=$(dirname "$GRADLEW_PATH")
-            echo "Found gradlew in $PROJECT_DIR"
-            cd "$PROJECT_DIR"
+          sdkmanager \
+            "platform-tools" \
+            "platforms;android-34" \
+            "build-tools;34.0.0"
+
+      - name: Locate Gradle project
+        id: project
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ROOT="extracted"
+
+          SETTINGS=$(find "$ROOT" \
+            -type f \( -name settings.gradle -o -name settings.gradle.kts \) \
+            | head -n 1)
+
+          if [ -z "$SETTINGS" ]; then
+            echo "::error::No Gradle settings file found"
+            exit 1
+          fi
+
+          PROJECT_DIR=$(dirname "$SETTINGS")
+
+          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+          echo "Project: $PROJECT_DIR"
+
+      - name: Build release APK
+        working-directory: extracted
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          PROJECT="${{ steps.project.outputs.project_dir }}"
+
+          cd "$PROJECT"
+
+          if [ -f gradlew ]; then
             chmod +x gradlew
             ./gradlew :app:assembleRelease --no-daemon
           else
-            BUILD_FILE=$(find . -name "settings.gradle*" | head -n 1)
-            PROJECT_DIR=$(dirname "$BUILD_FILE")
-            echo "gradlew not found; running system gradle in $PROJECT_DIR"
-            cd "$PROJECT_DIR"
             gradle :app:assembleRelease --no-daemon
           fi
+
+      - name: Verify APK
+        run: |
+          set -euo pipefail
+
+          mkdir -p release
+
+          find extracted \
+            -type f \
+            -path '*/app/build/outputs/apk/release/*.apk' \
+            -exec cp {} release/ \;
+
+          if ! ls release/*.apk >/dev/null 2>&1; then
+            echo "::error::Build completed without producing an APK"
+            exit 1
+          fi
+
+          ls -lh release/
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: HorizonX-ge3ce
-          path: '**/app/build/outputs/apk/release/*.apk'
+          path: release/*.apk
+          if-no-files-found: error
+          retention-days: 14
