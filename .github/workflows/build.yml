@@ -14,43 +14,38 @@ jobs:
   build:
     name: Build CPPSpy APK
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
+
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Locate CPPSpy ZIP
+      - name: Find CPPSpy ZIP
         id: locate
         shell: bash
         run: |
           set -euo pipefail
 
-          ZIP=""
-
-          for FILE in \
-            "CPPSpy-X-Android-Standalone.zip" \
-            "CPPSpy-Android-Standalone.zip"
-          do
-            if [ -f "$FILE" ]; then
-              ZIP="$FILE"
-              break
-            fi
-          done
+          ZIP=$(find "$GITHUB_WORKSPACE" \
+            -maxdepth 2 \
+            -type f \
+            -name "CPPSpy*-Android-Standalone.zip" \
+            -print -quit)
 
           if [ -z "$ZIP" ]; then
-            echo "::error::CPPSpy ZIP not found in repository root."
-            echo "Upload CPPSpy-X-Android-Standalone.zip."
+            echo "::error::CPPSpy Android ZIP was not found."
             exit 1
           fi
 
           echo "zip=$ZIP" >> "$GITHUB_OUTPUT"
-          echo "Using $ZIP"
+          echo "Found: $ZIP"
 
       - name: Extract CPPSpy
-        shell: bash
         run: |
-          set -euo pipefail
           mkdir -p extracted
           unzip -q "${{ steps.locate.outputs.zip }}" -d extracted
 
@@ -65,17 +60,38 @@ jobs:
         with:
           dotnet-version: "10.0.x"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Configure Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" \
+            -type f \
+            -name sdkmanager \
+            -print -quit)
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "::error::Android sdkmanager not found."
+            find "$ANDROID_HOME" -maxdepth 4 -type f | head -100
+            exit 1
+          fi
+
+          echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+
+      - name: Accept Android licenses
+        shell: bash
+        run: |
+          set -euo pipefail
+          yes | "$SDKMANAGER" --licenses || true
 
       - name: Install Android SDK packages
         shell: bash
         run: |
           set -euo pipefail
 
-          yes | sdkmanager --licenses
-
-          sdkmanager \
+          "$SDKMANAGER" \
             "platform-tools" \
             "platforms;android-35" \
             "build-tools;35.0.0"
@@ -83,7 +99,7 @@ jobs:
       - name: Install MAUI Android workload
         run: dotnet workload install maui-android
 
-      - name: Locate Android project
+      - name: Locate CPPSpy Android project
         id: project
         shell: bash
         run: |
@@ -95,21 +111,18 @@ jobs:
 
           if [ -z "$PROJECT" ]; then
             echo "::error::CppSpy.Android.csproj not found."
-
-            echo "Extracted files:"
             find extracted -maxdepth 5 -type f | head -200
-
             exit 1
           fi
 
           echo "path=$PROJECT" >> "$GITHUB_OUTPUT"
-          echo "Found project: $PROJECT"
+          echo "Project: $PROJECT"
 
-      - name: Restore CPPSpy dependencies
+      - name: Restore dependencies
         run: |
           dotnet restore "${{ steps.project.outputs.path }}"
 
-      - name: Build CPPSpy Android APK
+      - name: Build Android APK
         shell: bash
         run: |
           set -euo pipefail
@@ -117,10 +130,9 @@ jobs:
           dotnet publish "${{ steps.project.outputs.path }}" \
             --configuration Release \
             --framework net10.0-android \
-            --property:AndroidPackageFormat=apk \
-            --property:AndroidKeyStore=false
+            --property:AndroidPackageFormat=apk
 
-      - name: Collect APK
+      - name: Find generated APK
         shell: bash
         run: |
           set -euo pipefail
@@ -133,19 +145,14 @@ jobs:
             -path "*/bin/Release/net10.0-android/*" \
             -exec cp {} release/ \;
 
-          APK=$(find release -maxdepth 1 -type f -name "*.apk" -print -quit)
-
-          if [ -z "$APK" ]; then
+          if ! find release -maxdepth 1 -name "*.apk" | grep -q .; then
             echo "::error::No APK was generated."
-            echo "Build output:"
-            find extracted -type f | grep -E '\.(apk|aab)$' || true
             exit 1
           fi
 
-          echo "APK successfully generated:"
           ls -lh release/
 
-      - name: Upload CPPSpy APK
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: CPPSpy-Android-APK
