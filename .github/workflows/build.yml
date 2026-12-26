@@ -12,6 +12,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Extract source code
+        run: unzip -o "HorizonX-ge3ce-src (1).zip"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -19,10 +21,7 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
         with:
-          packages: |
-            platform-tools
-            platforms;android-34
-            build-tools;34.0.0
+          packages: platform-tools platforms;android-34 build-tools;34.0.0
       - name: Assemble release
         run: |
           chmod +x gradlew
